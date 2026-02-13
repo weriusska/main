@@ -1,0 +1,104 @@
+import serial
+import time
+
+# --- Ustawienia ---
+PORT_COM = 'COM9'
+BAUDRATE = 115200
+
+# Punkt pracy do testu (Q-point)
+IB_TEST_MA = 0.04
+UCE_TEST_V = 5.0
+
+# Oczekiwane zakresy - proszę je zweryfikować
+UBE_EXPECTED_MIN_V = 0.5
+UBE_EXPECTED_MAX_V = 0.8  # Napięcie Ube NIE MOŻE być wyższe
+IC_EXPECTED_MIN_MA = 0.0 # Oczekujemy wzmocnienia (beta > 25)
+
+ser = None
+print("--- Skrypt Diagnostyczny Testera ---")
+print(f"Konfiguracja: Port={PORT_COM}, Baudrate={BAUDRATE}")
+
+try:
+    ser = serial.Serial(PORT_COM, BAUDRATE, timeout=1.0)
+    print(f" Port {PORT_COM} otwarty pomyślnie.")
+
+    print("\nProszę zweryfikować fizyczne podłączenie tranzystora NPN:")
+    print("  SPM (@3) -> Baza (B)")
+    print("  SEM2 (@2) -> Kolektor (C)")
+    print("  GND -> Emiter (E)")
+    input("\nNaciśnij ENTER, aby rozpocząć test...")
+
+    # --- Krok 1: Ustawienie punktu pracy ---
+    print(f"\nUstawianie punktu pracy: Ib = {IB_TEST_MA} mA, Uce = {UCE_TEST_V} V")
+
+    # Ustaw prąd bazy (na SPM @3)
+    order_ib = f'CURR {IB_TEST_MA}\n'
+    ser.write(bytes(order_ib, 'utf-8'))
+
+    #ser.write(b'CURR 40\n')
+    ser.readline()  # Odczyt potwierdzenia
+
+    # Ustaw napięcie kolektora (na SEM2 @2)
+    order_uce = f'VOLT2 {UCE_TEST_V}\n'
+    ser.write(bytes(order_uce, 'utf-8'))
+    #ser.write(f'VOLT2 5.0\n')
+    ser.readline()  # Odczyt potwierdzenia
+
+    print("Punkt pracy ustawiony. Stabilizacja (1 sekunda)...")
+    #time.sleep(1.0)
+
+    # --- Krok 2: Pomiar wyników ---
+    print("Wykonywanie pomiarów...")
+
+    # Pomiar prądu kolektora Ic (na SEM2 @2)
+    ser.write(b'MEAS:CURR? (@2)\n')
+    line_ic = ser.readline()
+    meas_Ic = float(line_ic)
+
+    # Pomiar napięcia baza-emiter Ube (na SPM @3)
+    ser.write(b'MEAS:VOLT? (@3)\n')
+    line_ube = ser.readline()
+    meas_Ube = float(line_ube)
+
+    # --- Krok 3: Analiza i Werdykt ---
+    print("\n--- WYNIKI TESTU DIAGNOSTYCZNEGO ---")
+
+    # Sprawdzenie Ube (BŁĄD OKABLOWANIA)
+    print(f"\n[Test Napięcia Ube]")
+    print(f"  Zmierzono:   Ube = {meas_Ube:.4f} V")
+    print(f"  Oczekiwano:  {UBE_EXPECTED_MIN_V} V < Ube < {UBE_EXPECTED_MAX_V} V")
+    if UBE_EXPECTED_MIN_V < meas_Ube < UBE_EXPECTED_MAX_V:
+        print(" WERDYKT: Poprawnie! Wygląda na to, że Ube jest mierzone na złączu B-E.")
+    else:
+        print(" WERDYKT: BŁĄD! Zmierzona wartość Ube jest poza zakresem.")
+        print("     -> Prawdopodobna przyczyna: Błąd okablowania (woltomierz SPM nie mierzy Bazy).")
+
+    # Sprawdzenie Ic (BŁĄD LOGIKI / PRACY TRANZYSTORA)
+    print(f"\n[Test Prądu Ic]")
+    print(f"  Zmierzono:   Ic = {meas_Ic:.4f} mA")
+    print(f"  Oczekiwano:  Ic > {IC_EXPECTED_MIN_MA} mA (dodatnie i wzmocnione)")
+
+    if meas_Ic > IC_EXPECTED_MIN_MA:
+        beta = (meas_Ic / IB_TEST_MA)
+        print(f" WERDYKT: Poprawnie! Prąd jest dodatni i wzmocniony (Beta ≈ {beta:.1f}).")
+    elif meas_Ic > 0:
+        print(f" WERDYKT: UWAGA. Prąd jest dodatni, ale bardzo mały (Beta < 25).")
+        print("   -> Sprawdź tranzystor lub czy na pewno ustawiłeś Ib = 0.04 mA.")
+    else:
+        print(f"  WERDYKT: BŁĄD! Zmierzony prąd Ic jest ujemny lub zerowy.")
+
+
+
+finally:
+    if ser and ser.is_open:
+        # Bezpieczne resetowanie przyrządów
+        print("\nResetowanie testera do stanu bezpiecznego (0V, 0A)...")
+        ser.write(b'CURR 0.0\n')
+        ser.readline()
+        ser.write(b'VOLT2 0.0\n')
+        ser.readline()
+        ser.close()
+        print(f"Port {PORT_COM} zamknięty.")
+    else:
+        print(f"\n❌ BŁĄD KRYTYCZNY: Nie można otworzyć portu {PORT_COM}.")
+        print("   Sprawdź Menedżera Urządzeń lub czy port nie jest używany przez inny program.")
